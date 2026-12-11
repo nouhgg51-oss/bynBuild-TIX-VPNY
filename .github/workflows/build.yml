@@ -1,0 +1,99 @@
+name: Build Tix VPN APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.3'
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform
+        run: flutter create --platforms=android --org com.zentix.tixvpn .
+
+      - name: Configure Android app label and minimum SDK
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path('android/app/src/main/AndroidManifest.xml')
+          content = manifest.read_text(encoding='utf-8')
+          content, count = re.subn(
+              r'android:label="[^"]*"',
+              'android:label="Tix VPN"',
+              content,
+              count=1,
+          )
+          if count == 0:
+              raise SystemExit('Could not find android:label in AndroidManifest.xml')
+          manifest.write_text(content, encoding='utf-8')
+
+          gradle = Path('android/app/build.gradle.kts')
+          if gradle.exists():
+              content = gradle.read_text(encoding='utf-8')
+              content = content.replace(
+                  'minSdk = flutter.minSdkVersion',
+                  'minSdk = 24',
+              )
+              gradle.write_text(content, encoding='utf-8')
+          else:
+              groovy = Path('android/app/build.gradle')
+              if groovy.exists():
+                  content = groovy.read_text(encoding='utf-8')
+                  content = content.replace(
+                      'minSdkVersion flutter.minSdkVersion',
+                      'minSdkVersion 24',
+                  )
+                  groovy.write_text(content, encoding='utf-8')
+          PY
+
+      - name: Remove generated placeholder test
+        shell: bash
+        run: |
+          # flutter create may add its default test which references MyApp.
+          # This app's root widget is TixVpnApp and the template test is not an app test.
+          if [ -f test/widget_test.dart ] && grep -q 'MyApp' test/widget_test.dart; then
+            rm -f test/widget_test.dart
+            rmdir test 2>/dev/null || true
+          fi
+
+      - name: Resolve packages
+        run: flutter pub get
+
+      - name: Format Dart source
+        run: dart format lib
+
+      - name: Analyze
+        run: flutter analyze --no-pub
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tix-VPN-Engine-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
